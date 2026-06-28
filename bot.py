@@ -44,30 +44,93 @@ SOURCE_CACHE = {}
 
 # --------------------------- price fetch ---------------------------
 
+BINANCE_HOSTS = [
+    "https://data-api.binance.vision",
+    "https://api.binance.com",
+    "https://api1.binance.com",
+    "https://api2.binance.com",
+]
+
+YAHOO_HOSTS = [
+    "https://query2.finance.yahoo.com",
+    "https://query1.finance.yahoo.com",
+]
+
+
+
+COINGECKO_IDS = {
+    'BTC': 'bitcoin', 'ETH': 'ethereum', 'BNB': 'binancecoin',
+    'SOL': 'solana', 'XRP': 'ripple', 'ADA': 'cardano',
+    'AVAX': 'avalanche-2', 'DOT': 'polkadot', 'MATIC': 'matic-network',
+    'LINK': 'chainlink', 'LTC': 'litecoin', 'UNI': 'uniswap',
+    'ATOM': 'cosmos', 'NEAR': 'near', 'FTM': 'fantom',
+    'DOGE': 'dogecoin', 'SHIB': 'shiba-inu', 'TON': 'the-open-network',
+    'SUI': 'sui', 'APT': 'aptos', 'ARB': 'arbitrum', 'OP': 'optimism',
+}
+
 async def _binance_price(client, symbol):
-    r = await client.get(
-        "https://api.binance.com/api/v3/ticker/price",
-        params={"symbol": symbol},
-        headers=HTTP_HEADERS,
-        timeout=10,
-    )
-    if r.status_code == 200:
-        return float(r.json()["price"])
+    for host in BINANCE_HOSTS:
+        try:
+            r = await client.get(
+                f"{host}/api/v3/ticker/price",
+                params={"symbol": symbol},
+                headers=HTTP_HEADERS,
+                timeout=10,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                if "price" in data:
+                    return float(data["price"])
+        except Exception:
+            continue
     return None
 
 
 async def _yahoo_price(client, symbol):
-    r = await client.get(
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
-        params={"interval": "1d", "range": "1d"},
-        headers=HTTP_HEADERS,
-        timeout=10,
-    )
-    if r.status_code == 200:
-        meta = r.json()["chart"]["result"][0]["meta"]
-        return float(meta["regularMarketPrice"])
+    for host in YAHOO_HOSTS:
+        try:
+            r = await client.get(
+                f"{host}/v8/finance/chart/{symbol}",
+                params={"interval": "1d", "range": "1d"},
+                headers=HTTP_HEADERS,
+                timeout=10,
+            )
+            if r.status_code == 200:
+                result = r.json()["chart"]["result"]
+                if result:
+                    return float(result[0]["meta"]["regularMarketPrice"])
+        except Exception:
+            continue
     return None
 
+
+
+
+async def _coingecko_price(client, symbol):
+    """Fallback using CoinGecko — very cloud-friendly, no auth needed."""
+    # Strip quote currency (USDT, BTC, etc.) to get base asset
+    base = symbol.upper()
+    for q in CRYPTO_QUOTES:
+        if base.endswith(q) and len(base) > len(q):
+            base = base[:-len(q)]
+            break
+    coin_id = COINGECKO_IDS.get(base)
+    if not coin_id:
+        return None
+    try:
+        r = await client.get(
+            "https://api.coingecko.com/api/v3/simple/price",
+            params={"ids": coin_id, "vs_currencies": "usd"},
+            headers=HTTP_HEADERS,
+            timeout=15,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            if coin_id in data:
+                return float(data[coin_id]["usd"])
+    except Exception:
+        pass
+    return None
 
 async def get_price(symbol):
     """Return (price, source) or (None, None). Auto-routes crypto vs stock."""
@@ -81,7 +144,7 @@ async def get_price(symbol):
         elif source == "yahoo":
             order = [_yahoo_price]
         elif symbol.endswith(CRYPTO_QUOTES):
-            order = [_binance_price, _yahoo_price]
+            order = [_binance_price, _coingecko_price, _yahoo_price]
         else:
             order = [_yahoo_price, _binance_price]
 
